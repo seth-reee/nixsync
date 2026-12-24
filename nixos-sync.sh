@@ -41,7 +41,7 @@ stage_config() {
     # The machine still supplies its entry point, hardware and local modules.
     local path
     for path in "${managed_paths[@]}"; do
-      rm -rf -- "$stage/$path"
+      rm -rf -- "${stage:?}/${path:?}"
     done
     g archive "$revision" -- "${managed_paths[@]}" | tar -xf - -C "$stage"
   fi

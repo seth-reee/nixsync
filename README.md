@@ -7,8 +7,12 @@ its shared configuration files.
 
 ## Install
 
-Clone this project into a separate directory such as `/etc/nixsync` and import
+Clone this project and import
 its module from your machine's `/etc/nixos/configuration.nix`.
+
+```bash
+sudo git clone https://github.com/seth-reee/nixsync.git /etc/nixsync
+```
 
 ```nix
 {
@@ -89,3 +93,7 @@ system rollback.
 
 Run `./check.sh` with a working non-flake Nixpkgs search path. It checks Bash
 syntax and builds the systemd unit and worker, including ShellCheck.
+
+## License
+
+[MIT](LICENSE).
