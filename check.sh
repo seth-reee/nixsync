@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+bash -n nixos-sync.sh
+nix-build --no-out-link '<nixpkgs/nixos>' -A config.systemd.units.'"nixos-sync.service"'.unit -I nixos-config="$PWD/check.nix"

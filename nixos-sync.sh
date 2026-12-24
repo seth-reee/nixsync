@@ -1,0 +1,154 @@
+# Loaded by nixos-sync.nix with the packaged PATH and declarative settings.
+readonly state=/var/lib/nixos-sync
+readonly checkout=$state/checkout
+readonly marker=$state/last-deployed
+readonly local_ref=refs/heads/nixsync
+
+die() { printf 'nixsync: %s\n' "$*" >&2; exit 1; }
+
+umask 077
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
+g() { git -c core.hooksPath=/dev/null -C "$checkout" "$@"; }
+
+if [[ ${1:-} == status ]]; then
+  printf 'Source: %s (%s)\n' "$repository" "$branch"
+  current=$(g rev-parse --verify HEAD 2>/dev/null) || current='not fetched'
+  deployed='not deployed'
+  if [[ -f $marker ]]; then read -r deployed < "$marker"; fi
+  printf 'Local Git commit: %s\nLast successfully deployed commit: %s\n' "$current" "$deployed"
+  exit
+fi
+
+exec 9>/run/nixos-sync.lock
+flock --nonblock 9 || die "another synchronization, deployment or coordinated rebuild is running"
+
+scratch=$(mktemp -d /run/nixos-sync.XXXXXX)
+stage=$scratch/config
+mkdir -- "$stage"
+pending=
+etc_tmp=
+cleanup() {
+  rm -rf -- "$scratch"
+  if [[ -n $pending ]]; then rm -f -- "$pending"; fi
+  if [[ -n $etc_tmp ]]; then rm -rf -- "$etc_tmp"; fi
+}
+trap cleanup EXIT
+
+stage_config() {
+  local revision=$1
+  cp -a -- /etc/nixos/. "$stage/"
+  if [[ -n $revision ]]; then
+    # The machine still supplies its entry point, hardware and local modules.
+    local path
+    for path in "${managed_paths[@]}"; do
+      rm -rf -- "$stage/$path"
+    done
+    g archive "$revision" -- "${managed_paths[@]}" | tar -xf - -C "$stage"
+  fi
+}
+
+sync_etc_nixos() {
+  local target=/etc/nixos
+  etc_tmp=$(mktemp -d "$target/.nixsync-stage.XXXXXX")
+  local path
+  for path in "${managed_paths[@]}"; do
+    cp -a -- "$stage/$path" "$etc_tmp/"
+    chmod -R u=rwX,go=rX -- "$etc_tmp/$path"
+  done
+  mkdir -- "$etc_tmp/old"
+  for path in "${managed_paths[@]}"; do
+    if [[ -e $target/$path || -L $target/$path ]]; then
+      mv -T -- "$target/$path" "$etc_tmp/old/$path"
+    fi
+    if ! mv -T -- "$etc_tmp/$path" "$target/$path"; then
+      if [[ -e $etc_tmp/old/$path || -L $etc_tmp/old/$path ]]; then
+        mv -T -- "$etc_tmp/old/$path" "$target/$path" || true
+      fi
+      die "failed to update $target/$path"
+    fi
+  done
+  rm -rf -- "$etc_tmp"
+  etc_tmp=
+}
+
+resolve_nixpkgs() {
+  nixpkgs=$(realpath -e -- "$nixpkgs_path") || die "Nixpkgs is unavailable at $nixpkgs_path"
+  [[ -f $nixpkgs/nixos/default.nix ]] || die "invalid Nixpkgs tree: $nixpkgs"
+}
+
+case ${1:-} in
+  rebuild)
+    [[ $# == 2 ]] || die "usage: nixsync-rebuild {build|dry-build|test|switch|boot|rollback}"
+    cd -- "$stage"
+    case $2 in
+      rollback) nixos-rebuild switch --rollback --no-flake --no-reexec; exit ;;
+      build|dry-build|test|switch|boot) ;;
+      *) die "usage: nixsync-rebuild {build|dry-build|test|switch|boot|rollback}" ;;
+    esac
+    revision=
+    if [[ -f $marker ]]; then read -r revision < "$marker"; fi
+    stage_config "$revision"
+    resolve_nixpkgs
+    nixos-rebuild "$2" --no-flake --no-reexec -I "nixpkgs=$nixpkgs" -I "nixos-config=$stage/configuration.nix"
+    ;;
+  sync)
+    git check-ref-format "refs/heads/$branch" || die "invalid Git branch: $branch"
+    if [[ ! -e $checkout ]]; then
+      git init --template= --initial-branch=nixsync -- "$checkout"
+    fi
+    [[ -d $checkout/.git ]] || die "managed checkout is missing its Git directory"
+    [[ $(g symbolic-ref HEAD) == "$local_ref" ]] || die "managed checkout is on an unexpected branch"
+    dirty=$(g status --porcelain=v1 --untracked-files=all --ignored)
+    [[ -z $dirty ]] || die "managed checkout has local changes; inspect $checkout"
+
+    # Supply the token only through Git's credential protocol, never in a URL.
+    auth=(-c credential.helper=)
+    if "$use_token"; then
+      [[ -s ${CREDENTIALS_DIRECTORY:?}/git-token ]] || die "Git token is missing or empty"
+      # Git expands the credential helper when it invokes the shell.
+      # shellcheck disable=SC2016
+      credential_helper='!f() {
+        if [ "$1" = get ]; then
+          printf "password=%s\n" "$(cat "$CREDENTIALS_DIRECTORY/git-token")"
+        fi
+      }; f'
+      auth+=(-c "credential.$repository.username=$username"
+        -c "credential.$repository.helper=$credential_helper")
+    fi
+    printf 'Checking %s (%s)\n' "$repository" "$branch"
+    timeout 90s git -c core.hooksPath=/dev/null -C "$checkout" \
+      "${auth[@]}" \
+      -c http.sslVerify=true -c http.followRedirects=false fetch \
+      --no-tags --no-recurse-submodules --refmap= -- "$repository" "refs/heads/$branch" \
+      || die "Git fetch failed; will retry on the next check"
+
+    upstream=$(g rev-parse --verify "FETCH_HEAD^{commit}")
+    if current=$(g rev-parse --verify HEAD 2>/dev/null); then
+      g merge-base --is-ancestor "$current" "$upstream" \
+        || die "Git branch moved backwards or diverged; resolve the history manually"
+    fi
+    g merge --ff-only -- "$upstream"
+
+    if [[ -f $marker && $(cat -- "$marker") == "$upstream" ]]; then
+      printf 'Already deployed %s\n' "$upstream"
+      exit
+    fi
+
+    printf 'Building %s\n' "$upstream"
+    stage_config "$upstream"
+    resolve_nixpkgs
+    cd -- "$stage"
+    nixos-rebuild build --no-flake --no-reexec -I "nixpkgs=$nixpkgs" -I "nixos-config=$stage/configuration.nix"
+    printf 'Activating %s\n' "$upstream"
+    nixos-rebuild switch --no-flake --no-reexec --store-path "$(readlink -e -- result)"
+
+    printf 'Updating /etc/nixos shared files to %s\n' "$upstream"
+    sync_etc_nixos
+
+    pending=$(mktemp "$state/.last-deployed.XXXXXX")
+    printf '%s\n' "$upstream" > "$pending"
+    mv -fT -- "$pending" "$marker"
+    printf 'Successfully deployed %s\n' "$upstream"
+    ;;
+  *) die "expected sync, status or rebuild" ;;
+esac
