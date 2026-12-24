@@ -120,6 +120,17 @@ PlasmoidItem {
             }
             try {
                 var parsed = JSON.parse(stdout)
+                if (parsed.checked_at === undefined) {
+                    var updated = Object.assign({}, root.statusData, {sync: parsed.sync})
+                    var failed = parsed.sync && parsed.sync.failed
+                    updated.overall = failed ? "error"
+                        : (updated.reboot || {}).required ? "reboot"
+                        : root.badgeCount > 0 ? "updates" : "ok"
+                    updated.tray_active = !!(failed || updated.overall !== "ok")
+                    updated.needs_attention = !!(failed || (updated.fwupd || {}).has_urgent)
+                    root.statusData = updated
+                    return
+                }
                 root.statusData = parsed
                 root.lastChecked = String(parsed.checked_at || "")
                 root.lastError = ""
@@ -169,7 +180,14 @@ PlasmoidItem {
         onTriggered: root.refresh(false, true)
     }
 
-    function refresh(forceFetch, allowNotify) {
+    Timer {
+        interval: 60000
+        repeat: true
+        running: root.started && root.checkSync
+        onTriggered: root.refresh(false, true, true)
+    }
+
+    function refresh(forceFetch, allowNotify, syncOnly) {
         if (!started || isLoading) return
         isLoading = true
         probeTimeout.restart()
@@ -183,6 +201,7 @@ PlasmoidItem {
             checkSync ? "--check-sync" : "--no-check-sync",
             checkFwupd ? "--check-fwupd" : "--no-check-fwupd"
         ]
+        if (syncOnly === true) args.push("--sync-only")
         if (forceFetch === true) args.push("--force")
         if (allowNotify === true && enableNotifications) args.push("--notify")
 

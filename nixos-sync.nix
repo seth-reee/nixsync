@@ -129,7 +129,11 @@ in
         exec ${config.system.build.nixos-rebuild}/bin/nixos-rebuild "$@"
       ''))
       (command "nixsync" ''
-        exec ${sudo} ${systemctl} start nixos-sync.service
+        case "$#:''${1:-}" in
+          0:) exec ${sudo} ${systemctl} start nixos-sync.service ;;
+          1:--retry) exec ${sudo} ${systemctl} start nixos-sync-retry.service ;;
+          *) echo "usage: nixsync [--retry]" >&2; exit 2 ;;
+        esac
       '')
       (command "nixsync-status" ''
         ${systemctl} show nixos-sync.service --property=ActiveState,SubState,Result
@@ -138,7 +142,7 @@ in
         exec ${sudo} ${workerBin} status
       '')
       (command "nixsync-logs" ''
-        exec ${sudo} ${pkgs.systemd}/bin/journalctl --unit=nixos-sync.service --lines=60 --no-pager "$@"
+        exec ${sudo} ${pkgs.systemd}/bin/journalctl --unit=nixos-sync.service --unit=nixos-sync-retry.service --lines=60 --no-pager "$@"
       '')
       (command "nixsync-upgrade" ''
         exec ${sudo} ${workerBin} upgrade "$@"
@@ -148,20 +152,28 @@ in
       '')
     ];
 
-    systemd.services.nixos-sync = {
-      description = "Synchronize NixOS configuration from Git";
-      after = [ "network.target" ];
-      restartIfChanged = false;
-      stopIfChanged = false;
-      unitConfig.X-StopOnRemoval = false;
-      serviceConfig = {
-        Type = "oneshot";
-        ExecStart = "${workerBin} sync";
-        StateDirectory = "nixos-sync";
-        StateDirectoryMode = "0700";
-        UMask = "0077";
-        LoadCredential = lib.optional (cfg.tokenFile != null) "git-token:${cfg.tokenFile}";
-        TimeoutStartSec = "infinity";
+    systemd.services = let
+      syncService = {
+        description = "Synchronize NixOS configuration from Git";
+        after = [ "network.target" ];
+        restartIfChanged = false;
+        stopIfChanged = false;
+        unitConfig.X-StopOnRemoval = false;
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = "${workerBin} sync";
+          StateDirectory = "nixos-sync";
+          StateDirectoryMode = "0700";
+          UMask = "0077";
+          LoadCredential = lib.optional (cfg.tokenFile != null) "git-token:${cfg.tokenFile}";
+          TimeoutStartSec = "infinity";
+        };
+      };
+    in {
+      nixos-sync = syncService;
+      nixos-sync-retry = lib.recursiveUpdate syncService {
+        description = "Retry NixOS configuration synchronization";
+        serviceConfig.ExecStart = "${workerBin} sync --retry";
       };
     };
 

@@ -4,6 +4,8 @@ readonly checkout=$state/checkout
 readonly snapshots=/var/lib/nixos-sync-deployments
 readonly managed=/etc/nixos/managed
 readonly marker=$state/last-deployed
+readonly status_dir=/var/lib/nixos-sync-status
+readonly failed_marker=$status_dir/last-failed-activation
 readonly local_ref=refs/heads/nixsync
 
 die() { printf 'nixsync: %s\n' "$*" >&2; exit 1; }
@@ -18,6 +20,10 @@ if [[ ${1:-} == status ]]; then
   deployed='not deployed'
   if [[ -f $marker ]]; then read -r deployed < "$marker"; fi
   printf 'Local Git commit: %s\nLast successfully deployed commit: %s\n' "$current" "$deployed"
+  if [[ -f $failed_marker ]]; then
+    read -r failed_commit failed_status failed_at < "$failed_marker"
+    printf 'Failed activation: %s (exit %s at %s)\n' "$failed_commit" "$failed_status" "$failed_at"
+  fi
   exit
 fi
 
@@ -145,6 +151,7 @@ case ${1:-} in
     nixos-rebuild switch --no-flake --no-reexec --store-path "$after"
     ;;
   sync)
+    [[ $# == 1 || ( $# == 2 && $2 == --retry ) ]] || die "usage: nixsync [--retry]"
     git check-ref-format "refs/heads/$branch" || die "invalid Git branch: $branch"
     if [[ ! -e $checkout ]]; then
       git init --template= --initial-branch=nixsync -- "$checkout"
@@ -189,13 +196,33 @@ case ${1:-} in
       exit
     fi
 
+    if [[ ${2:-} != --retry && -f $failed_marker ]]; then
+      read -r failed_commit _ < "$failed_marker"
+      if [[ $failed_commit == "$upstream" ]]; then
+        printf 'Skipping %s after a failed activation; run nixsync --retry to try again\n' "$upstream"
+        exit
+      fi
+    fi
+
     printf 'Building %s\n' "$upstream"
     stage_config "$upstream"
     resolve_nixpkgs
     cd -- "$stage"
     nixos-rebuild build --no-flake --no-reexec -I "nixpkgs=$nixpkgs" -I "nixos-config=$stage/configuration.nix"
     printf 'Activating %s\n' "$upstream"
-    nixos-rebuild switch --no-flake --no-reexec --store-path "$(readlink -e -- result)"
+    candidate=$(readlink -e -- result)
+    if nixos-rebuild switch --no-flake --no-reexec --store-path "$candidate"; then
+      :
+    else
+      activation_status=$?
+      install -d -m 0755 -- "$status_dir"
+      pending=$(mktemp "$status_dir/.last-failed-activation.XXXXXX")
+      printf '%s %s %s\n' "$upstream" "$activation_status" "$(date -u +%FT%T.%NZ)" > "$pending"
+      chmod 0644 -- "$pending"
+      mv -fT -- "$pending" "$failed_marker"
+      printf 'Activation of %s failed (exit %s); inspect the live system before retrying\n' "$upstream" "$activation_status" >&2
+      exit "$activation_status"
+    fi
 
     printf 'Updating /etc/nixos shared files to %s\n' "$upstream"
     if "$atomic_layout"; then
@@ -207,6 +234,7 @@ case ${1:-} in
     pending=$(mktemp "$state/.last-deployed.XXXXXX")
     printf '%s\n' "$upstream" > "$pending"
     mv -fT -- "$pending" "$marker"
+    rm -f -- "$failed_marker"
     printf 'Successfully deployed %s\n' "$upstream"
     ;;
   *) die "expected sync, status, rebuild or upgrade" ;;

@@ -81,6 +81,7 @@ continues to use its original layout unless you enable this option.
 | Command | Purpose |
 | --- | --- |
 | `nixsync` | Trigger a deployment immediately |
+| `nixsync --retry` | Retry the current upstream commit after a failed activation |
 | `nixsync-status` | Show service, timer, and deployed commit |
 | `nixsync-logs` | Show recent deployment logs |
 | `nixsync-upgrade` | Update the root channel, build the deployed configuration, show package changes, and activate it |
@@ -122,6 +123,14 @@ fwupd by default.
   or atomically publishes the snapshot when configured, then records the deployed commit in `/var/lib/nixos-sync/last-deployed`.
 - The worker, helper rebuild commands, and wrapped root nixos-rebuild share
   `/run/nixos-sync.lock`. External deployment scripts can acquire the same lock.
+
+If activation fails, `nixsync-status` shows the failed commit, exit code, and
+timestamp. With sync monitoring and notifications enabled, the Plasma widget
+checks for failures every minute and alerts once per failed attempt. nixsync skips that commit on subsequent checks and will try a newer
+commit when one arrives. Inspect `nixsync-logs` and the live system before
+running `nixsync --retry`. A failed switch can leave parts of the new generation
+running while the last successful deployment record still points to the
+previous commit. Fetch and build failures remain eligible for automatic retry.
 
 Push access to the deployed branch is effectively root access on enrolled
 machines. Protect the branch against force-pushes and restrict write access.

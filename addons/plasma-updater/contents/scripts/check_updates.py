@@ -37,6 +37,7 @@ CHANNEL_REV_URL = f"https://channels.nixos.org/{CHANNEL_NAME}/git-revision"
 LOCAL_CHANNEL_DIR = Path("/nix/var/nix/profiles/per-user/root/channels/nixos")
 CURRENT_SYSTEM = Path("/run/current-system")
 BOOTED_SYSTEM = Path("/run/booted-system")
+SYNC_FAILURE_FILE = Path("/var/lib/nixos-sync-status/last-failed-activation")
 
 CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "nixos-updates-plasmoid"
 UPSTREAM_CACHE_FILE = CACHE_DIR / f"upstream_cache-{CHANNEL_NAME}.json"
@@ -455,7 +456,6 @@ def check_sync() -> dict[str, Any]:
     result = svc.get("Result", "")
     syncing = active_state == "activating"
     failed = active_state == "failed" or (result not in ("", "success") and not syncing)
-    healthy = not failed
     timer_active = tmr.get("LoadState") == "loaded" and tmr.get("ActiveState") == "active"
 
     last_run = clean_systemd_timestamp(svc.get("ExecMainExitTimestamp", ""))
@@ -468,7 +468,18 @@ def check_sync() -> dict[str, Any]:
         )
 
     error_detail = ""
-    if failed:
+    failure_key = ""
+    record = read_text(SYNC_FAILURE_FILE)
+    failure = re.fullmatch(r"([0-9a-f]{40}|[0-9a-f]{64}) ([0-9]+) ([0-9T:.Z-]+)", record)
+    if failure:
+        commit, exit_code, timestamp = failure.groups()
+        failure_key = record
+        failed = True
+        error_detail = (
+            f"Commit {commit[:12]} failed to activate (exit {exit_code}). "
+            "Run nixsync-logs for details or nixsync --retry to retry."
+        )
+    elif failed:
         try:
             jres = run_cmd(
                 [JOURNALCTL, "-u", "nixos-sync.service", "-n", "6", "--no-pager", "-o", "cat"],
@@ -483,7 +494,7 @@ def check_sync() -> dict[str, Any]:
 
     return {
         "enabled": True,
-        "healthy": healthy,
+        "healthy": not failed,
         "failed": failed,
         "syncing": syncing,
         "timer_active": timer_active,
@@ -493,6 +504,7 @@ def check_sync() -> dict[str, Any]:
         "next_run": next_run,
         "invocation_id": svc.get("InvocationID", ""),
         "error_detail": error_detail,
+        "failure_key": failure_key,
     }
 
 
@@ -580,12 +592,12 @@ def check_fwupd() -> dict[str, Any]:
     }
 
 
-def send_notification(title: str, body: str, icon: str, urgency: str = "normal") -> None:
+def send_notification(title: str, body: str, icon: str, urgency: str = "normal") -> bool:
     bin_path = NOTIFY_SEND if os.path.isabs(NOTIFY_SEND) else (shutil.which(NOTIFY_SEND) or "")
     if not bin_path or not os.path.exists(bin_path):
-        return
+        return False
     try:
-        run_cmd(
+        return run_cmd(
             [
                 bin_path,
                 "-a",
@@ -598,9 +610,9 @@ def send_notification(title: str, body: str, icon: str, urgency: str = "normal")
                 body,
             ],
             timeout=5,
-        )
+        ).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
-        pass
+        return False
 
 
 def maybe_notify(result: dict[str, Any]) -> None:
@@ -609,17 +621,17 @@ def maybe_notify(result: dict[str, Any]) -> None:
 
     sync = result.get("sync") or {}
     if sync.get("enabled") and sync.get("failed"):
-        key = sync.get("invocation_id") or sync.get("last_run") or "failed"
+        key = sync.get("failure_key") or sync.get("invocation_id") or sync.get("last_run") or "failed"
         if state.get("sync_failed_key") != key:
             detail = sync.get("error_detail") or f"Result: {sync.get('result', 'failed')}"
-            send_notification(
+            if send_notification(
                 "NixOS Config Sync Failed",
                 detail,
                 "dialog-error",
                 urgency="critical",
-            )
-            state["sync_failed_key"] = key
-            changed = True
+            ):
+                state["sync_failed_key"] = key
+                changed = True
 
     reboot = result.get("reboot") or {}
     if reboot.get("required"):
@@ -683,7 +695,15 @@ def main() -> int:
     parser.add_argument("--check-fwupd", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--notify", action="store_true")
+    parser.add_argument("--sync-only", action="store_true")
     args = parser.parse_args()
+
+    if args.sync_only:
+        result = {"sync": check_sync() if args.check_sync else None}
+        if args.notify:
+            maybe_notify(result)
+        print(json.dumps(result))
+        return 0
 
     threshold_days = max(0, args.threshold_days)
 
