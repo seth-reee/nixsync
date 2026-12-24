@@ -1,1 +1,8 @@
-import ./nixos-sync.nix
+{ ... }:
+
+{
+  imports = [
+    ./nixos-sync.nix
+    ./addons/plasma-updater/module.nix
+  ];
+}

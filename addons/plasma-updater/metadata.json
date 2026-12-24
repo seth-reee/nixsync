@@ -1,0 +1,20 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Seth"
+            }
+        ],
+        "Category": "System Information",
+        "Description": "Monitor NixOS channel updates, reboot status, nixos-sync health, and fwupd firmware updates",
+        "Icon": "update-none",
+        "Id": "rocks.cockatoo.nixos-updates",
+        "License": "MIT",
+        "Name": "NixOS Updates",
+        "Version": "1.0.0"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0",
+    "X-Plasma-NotificationArea": "true",
+    "X-Plasma-NotificationAreaCategory": "SystemServices"
+}

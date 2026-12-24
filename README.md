@@ -53,6 +53,29 @@ For a public repository, leave tokenFile at its default of null.
 
 Activate with `sudo nixos-rebuild switch --no-flake`, then run `nixsync`.
 
+### Atomic layout
+
+For a new install or a planned migration, set
+`services.nixos-sync.atomicLayout = true;` and import the managed files
+through `./managed` in your machine-local entry point. For example:
+
+```nix
+imports = [
+  ./hardware-configuration.nix
+  /etc/nixsync
+  ./managed/common.nix
+  ./managed/hosts/my-machine
+];
+```
+
+Seed `/etc/nixos/managed` as a symlink to a root-owned directory containing
+the current managed files before activating this configuration. Ensure all
+paths in `managedPaths` are present. Keep machine-local files outside that
+directory. On the first successful sync, nixsync replaces the symlink with
+one pointing to a complete snapshot under `/var/lib/nixos-sync-deployments`.
+Subsequent syncs switch the symlink atomically. An existing installation
+continues to use its original layout unless you enable this option.
+
 ## Commands
 
 | Command | Purpose |
@@ -60,12 +83,31 @@ Activate with `sudo nixos-rebuild switch --no-flake`, then run `nixsync`.
 | `nixsync` | Trigger a deployment immediately |
 | `nixsync-status` | Show service, timer, and deployed commit |
 | `nixsync-logs` | Show recent deployment logs |
+| `nixsync-upgrade` | Update the root channel, build the deployed configuration, show package changes, and activate it |
 | `nixsync-rebuild switch` | Rebuild using machine-local settings and the last deployed shared files |
 | `nixsync-rebuild rollback` | Roll back to the previous system generation |
 
 Set `automatic = false;` for manual-only deployments. The timer otherwise
 starts one minute after activation and checks again 15 minutes after the
 previous run finishes.
+
+## Optional KDE Plasma updater
+
+With KDE Plasma 6 already enabled, add the NixOS Updates widget by setting:
+
+```nix
+services.nixos-sync.plasmaUpdater = {
+  enable = true;
+  channel = "nixos-unstable"; # Set this to the official channel your machine follows.
+};
+```
+
+After rebuilding, open the system tray settings and enable **NixOS Updates**
+if it is hidden. The widget shows nixsync health, firmware updates, and
+reboot status. It can trigger a sync or run the manual channel upgrade in
+Konsole. Leave `channel` unset to skip upstream channel comparisons while
+keeping the other features available. Enabling the addon also enables
+fwupd by default.
 
 ## Deployment behavior
 
@@ -74,9 +116,10 @@ previous run finishes.
 - The worker copies the existing machine configuration into a temporary
   directory and overlays the configured managed paths from Git.
 - It builds against the existing local Nixpkgs tree and activates the exact
-  built store path. It never updates channels or reboots automatically.
+  built store path. The sync service and timer never update channels or reboot.
+  Run `nixsync-upgrade` explicitly to update the root channel under the same lock.
 - After successful activation, it replaces the shared paths in `/etc/nixos`
-  and records the deployed commit in `/var/lib/nixos-sync/last-deployed`.
+  or atomically publishes the snapshot when configured, then records the deployed commit in `/var/lib/nixos-sync/last-deployed`.
 - The worker, helper rebuild commands, and wrapped root nixos-rebuild share
   `/run/nixos-sync.lock`. External deployment scripts can acquire the same lock.
 

@@ -1,6 +1,8 @@
 # Loaded by nixos-sync.nix with the packaged PATH and declarative settings.
 readonly state=/var/lib/nixos-sync
 readonly checkout=$state/checkout
+readonly snapshots=/var/lib/nixos-sync-deployments
+readonly managed=/etc/nixos/managed
 readonly marker=$state/last-deployed
 readonly local_ref=refs/heads/nixsync
 
@@ -27,17 +29,32 @@ stage=$scratch/config
 mkdir -- "$stage"
 pending=
 etc_tmp=
+prepared=
 cleanup() {
   rm -rf -- "$scratch"
   if [[ -n $pending ]]; then rm -f -- "$pending"; fi
   if [[ -n $etc_tmp ]]; then rm -rf -- "$etc_tmp"; fi
+  if [[ -n $prepared && $(readlink -- "$managed" 2>/dev/null || true) != "$prepared" ]]; then
+    rm -rf -- "$prepared"
+  fi
 }
 trap cleanup EXIT
 
 stage_config() {
   local revision=$1
   cp -a -- /etc/nixos/. "$stage/"
-  if [[ -n $revision ]]; then
+  if "$atomic_layout"; then
+    [[ ! -e $managed || -L $managed ]] || die "$managed must be a deployment symlink"
+    if [[ -n $revision ]]; then
+      install -d -m 0755 "$snapshots"
+      prepared=$(mktemp -d "$snapshots/deployment.XXXXXXXX")
+      g archive "$revision" -- "${managed_paths[@]}" | tar -xf - -C "$prepared"
+      printf '%s\n' "$revision" > "$prepared/.revision"
+      chmod -R u=rwX,go=rX -- "$prepared"
+      rm -f -- "$stage/managed"
+      ln -s -- "$prepared" "$stage/managed"
+    fi
+  elif [[ -n $revision ]]; then
     # The machine still supplies its entry point, hardware and local modules.
     local path
     for path in "${managed_paths[@]}"; do
@@ -71,6 +88,18 @@ sync_etc_nixos() {
   etc_tmp=
 }
 
+publish_atomic_deployment() {
+  local previous
+  previous=$(readlink -- "$managed" 2>/dev/null || true)
+  etc_tmp=$(mktemp -d /etc/nixos/.nixsync-stage.XXXXXX)
+  ln -s -- "$prepared" "$etc_tmp/managed"
+  mv -Tf -- "$etc_tmp/managed" "$managed"
+  if [[ ${previous%/*} == "$snapshots" && ${previous##*/} == deployment.* &&
+        $previous != "$prepared" && -d $previous && ! -L $previous ]]; then
+    rm -rf -- "$previous"
+  fi
+}
+
 resolve_nixpkgs() {
   nixpkgs=$(realpath -e -- "$nixpkgs_path") || die "Nixpkgs is unavailable at $nixpkgs_path"
   [[ -f $nixpkgs/nixos/default.nix ]] || die "invalid Nixpkgs tree: $nixpkgs"
@@ -86,10 +115,34 @@ case ${1:-} in
       *) die "usage: nixsync-rebuild {build|dry-build|test|switch|boot|rollback}" ;;
     esac
     revision=
-    if [[ -f $marker ]]; then read -r revision < "$marker"; fi
+    if ! "$atomic_layout" && [[ -f $marker ]]; then read -r revision < "$marker"; fi
     stage_config "$revision"
     resolve_nixpkgs
     nixos-rebuild "$2" --no-flake --no-reexec -I "nixpkgs=$nixpkgs" -I "nixos-config=$stage/configuration.nix"
+    ;;
+  upgrade)
+    [[ $# == 1 ]] || die "usage: nixsync-upgrade"
+    before=$(readlink -e /run/current-system || true)
+    printf 'Updating root Nix channels...\n'
+    (
+      umask 022
+      HOME=/root nix-channel --update
+    )
+    revision=
+    if ! "$atomic_layout" && [[ -f $marker ]]; then read -r revision < "$marker"; fi
+    stage_config "$revision"
+    resolve_nixpkgs
+    cd -- "$stage"
+    printf 'Building system with %s\n' "$nixpkgs"
+    nixos-rebuild build --no-flake --no-reexec -I "nixpkgs=$nixpkgs" -I "nixos-config=$stage/configuration.nix"
+    after=$(readlink -e -- result)
+    if [[ -n $before && $before != "$after" ]]; then
+      printf '\nPackage changes:\n'
+      nix store diff-closures "$before" "$after" || true
+      printf '\n'
+    fi
+    printf 'Activating new system generation...\n'
+    nixos-rebuild switch --no-flake --no-reexec --store-path "$after"
     ;;
   sync)
     git check-ref-format "refs/heads/$branch" || die "invalid Git branch: $branch"
@@ -129,7 +182,9 @@ case ${1:-} in
     fi
     g merge --ff-only -- "$upstream"
 
-    if [[ -f $marker && $(cat -- "$marker") == "$upstream" ]]; then
+    if [[ -f $marker && $(cat -- "$marker") == "$upstream" ]] &&
+        { ! "$atomic_layout" || [[ -L $managed && -f $managed/.revision &&
+          $(cat -- "$managed/.revision") == "$upstream" ]]; }; then
       printf 'Already deployed %s\n' "$upstream"
       exit
     fi
@@ -143,12 +198,16 @@ case ${1:-} in
     nixos-rebuild switch --no-flake --no-reexec --store-path "$(readlink -e -- result)"
 
     printf 'Updating /etc/nixos shared files to %s\n' "$upstream"
-    sync_etc_nixos
+    if "$atomic_layout"; then
+      publish_atomic_deployment
+    else
+      sync_etc_nixos
+    fi
 
     pending=$(mktemp "$state/.last-deployed.XXXXXX")
     printf '%s\n' "$upstream" > "$pending"
     mv -fT -- "$pending" "$marker"
     printf 'Successfully deployed %s\n' "$upstream"
     ;;
-  *) die "expected sync, status or rebuild" ;;
+  *) die "expected sync, status, rebuild or upgrade" ;;
 esac

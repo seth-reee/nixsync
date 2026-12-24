@@ -16,6 +16,7 @@ let
       readonly repository=${lib.escapeShellArg cfg.repository}
       readonly username=${lib.escapeShellArg cfg.username}
       readonly use_token=${if cfg.tokenFile == null then "false" else "true"}
+      readonly atomic_layout=${if cfg.atomicLayout then "true" else "false"}
       readonly -a managed_paths=(${lib.escapeShellArgs cfg.managedPaths})
     '' + builtins.readFile ./nixos-sync.sh;
   };
@@ -60,6 +61,11 @@ in
       description = "Top-level files and directories managed by the configuration repository.";
     };
 
+    atomicLayout = mkEnableOption ''
+      atomic publication through /etc/nixos/managed. The local configuration
+      must import repository files through ./managed
+    '';
+
     username = mkOption {
       type = types.str;
       default = "git";
@@ -91,6 +97,10 @@ in
           && lib.all (path: builtins.match "[a-zA-Z0-9_][a-zA-Z0-9_.-]*" path != null
             && !(lib.elem path [ "configuration.nix" "hardware-configuration.nix" "local.nix" "nixsync-local.nix" ])) cfg.managedPaths;
         message = "services.nixos-sync.managedPaths must contain unique top-level names and exclude machine-local configuration files.";
+      }
+      {
+        assertion = !cfg.atomicLayout || !(lib.elem "managed" cfg.managedPaths);
+        message = "services.nixos-sync.atomicLayout reserves /etc/nixos/managed for its deployment symlink.";
       }
       {
         assertion = cfg.tokenFile == null || (lib.hasPrefix "/" cfg.tokenFile && !lib.hasPrefix "/nix/store/" cfg.tokenFile);
@@ -129,6 +139,9 @@ in
       '')
       (command "nixsync-logs" ''
         exec ${sudo} ${pkgs.systemd}/bin/journalctl --unit=nixos-sync.service --lines=60 --no-pager "$@"
+      '')
+      (command "nixsync-upgrade" ''
+        exec ${sudo} ${workerBin} upgrade "$@"
       '')
       (command "nixsync-rebuild" ''
         exec ${sudo} ${workerBin} rebuild "$@"

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<kcfg xmlns="http://www.kde.org/standards/kcfg/1.0"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="http://www.kde.org/standards/kcfg/1.0
+                          http://www.kde.org/standards/kcfg/1.0/kcfg.xsd">
+    <kcfgfile name=""/>
+    <group name="General">
+        <entry name="thresholdDays" type="Int">
+            <label>Days behind the NixOS channel before surfacing updates</label>
+            <default>3</default>
+            <min>0</min>
+            <max>60</max>
+        </entry>
+        <entry name="checkIntervalHours" type="Int">
+            <label>Automatic check interval (hours)</label>
+            <default>6</default>
+            <min>1</min>
+            <max>24</max>
+        </entry>
+        <entry name="checkChannel" type="Bool">
+            <label>Check NixOS channel updates</label>
+            <default>true</default>
+        </entry>
+        <entry name="checkSync" type="Bool">
+            <label>Monitor nixos-sync health</label>
+            <default>true</default>
+        </entry>
+        <entry name="checkFwupd" type="Bool">
+            <label>Check fwupd firmware updates</label>
+            <default>true</default>
+        </entry>
+        <entry name="enableNotifications" type="Bool">
+            <label>Send desktop notifications on new updates or failures</label>
+            <default>true</default>
+        </entry>
+        <entry name="alwaysShowInTray" type="Bool">
+            <label>Always show icon in the system tray even when up to date</label>
+            <default>false</default>
+        </entry>
+    </group>
+</kcfg>
